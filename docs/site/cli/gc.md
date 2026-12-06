@@ -25,6 +25,30 @@ That second class exists because of a case the first one cannot catch. When a te
 
 Pass `--include-gains` only when you deliberately want both classes reclaimed. Files you [`atl pin`](/cli/pin) are treated as owned and never flagged at all.
 
+## What gc never looks at
+
+`.claude/` is not ATL's alone. gc does not descend into:
+
+- **Dot-directories** under an asset dir, such as `skills/.trash/` — another tool's state or trash. A skill or agent unit is never named with a leading dot. A stray dot-*file* such as `.DS_Store` is still reported.
+- **App-managed stores**, currently `skills/synced/` — the Claude desktop app's own synced-skills store, with its `.bucket-*` markers and a `manifest.json` of its own.
+
+Measured on one machine on 2026-12-06: these two accounted for 1,061 of the 1,132 items `atl gc` offered to soft-delete (708 under `skills/synced/`, 353 under `skills/.trash/`).
+
+## Keeping a hand-made unit
+
+At the global layer, `~/.claude` is not a git repository, so a skill or rule you wrote by hand is wholly unowned by construction — indistinguishable from a removed team's leftovers. Name it in a **keep list** and gc treats it as owned: it is never listed, never swept, and never counted by the session-start note.
+
+```text
+# ~/.atl/gc-keep   (the project layer reads <project>/.atl/gc-keep)
+# One path per line, relative to .claude. A path keeps itself and everything beneath it.
+skills/site-health
+rules/phone-lock.md
+```
+
+Blank lines and `#` comments are ignored. `skills/site` keeps `skills/site/…`, never `skills/site-health/…`. A keep file that exists but cannot be read stops gc with an error instead of being treated as empty.
+
+A list, rather than "keep whatever no manifest ever listed": removing a team deletes its manifest, so *never listed* and *listed by a team since removed* look identical on disk, and the second is exactly what gc exists to reclaim. The keep list is the one signal gc can read without guessing.
+
 ## What counts as an orphan
 
 `atl gc` walks both layers (`~/.claude` global and `<proj>/.claude` project), cross-references every asset file against that layer's install manifests, and flags anything **no manifest owns**. Each is labeled with a guessed origin — a hint, never a certainty:

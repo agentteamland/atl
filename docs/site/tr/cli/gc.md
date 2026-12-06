@@ -25,6 +25,30 @@ atl gc --purge                  # süresi dolmuş çöp gruplarını kalıcı si
 
 İki sınıfın da geri kazanılmasını bilinçli olarak istediğinde `--include-gains` geç. [`atl pin`](/tr/cli/pin) ettiğin dosyalar sahipli sayılır ve hiç işaretlenmez.
 
+## gc'nin hiç bakmadığı yerler
+
+`.claude/` yalnızca ATL'nin değil. gc şunların içine inmez:
+
+- Bir varlık dizini altındaki **nokta ile başlayan dizinler**, örneğin `skills/.trash/` — başka bir aracın durumu ya da çöp kutusu. Bir skill veya agent birimi asla noktayla başlayan bir adla adlandırılmaz. `.DS_Store` gibi başıboş bir nokta-*dosyası* yine de raporlanır.
+- **Uygulamanın yönettiği depolar**, şimdilik `skills/synced/` — Claude masaüstü uygulamasının kendi eşitlenmiş beceri deposu; kendi `.bucket-*` işaretçileri ve kendi `manifest.json` dosyası vardır.
+
+2026-12-06'da bir makinede ölçüldü: `atl gc`'nin yumuşak silmeyi önerdiği 1.132 öğenin 1.061'i bu ikisindendi (`skills/synced/` altında 708, `skills/.trash/` altında 353).
+
+## Elle yapılmış bir birimi tutmak
+
+Global katmanda `~/.claude` bir git deposu değildir; dolayısıyla elle yazdığın bir skill ya da kural yapısı gereği tamamen sahipsizdir — kaldırılmış bir takımın kalıntılarından ayırt edilemez. Onu bir **tutma listesine** yaz; gc onu sahipli sayar: asla listelenmez, asla süpürülmez ve oturum başı notunda asla sayılmaz.
+
+```text
+# ~/.atl/gc-keep   (proje katmanı <project>/.atl/gc-keep dosyasını okur)
+# Her satıra bir yol, .claude'a göreli. Bir yol kendisini ve altındaki her şeyi tutar.
+skills/site-health
+rules/phone-lock.md
+```
+
+Boş satırlar ve `#` yorumları yok sayılır. `skills/site`, `skills/site/…` yolunu tutar; `skills/site-health/…` yolunu asla. Var olan ama okunamayan bir tutma dosyası boş sayılmaz; gc'yi bir hatayla durdurur.
+
+Neden "hiçbir manifestin hiç listelemediği her şeyi tut" değil de bir liste: bir takımı kaldırmak manifestini de siler; bu yüzden *hiç listelenmemiş* ile *sonradan kaldırılmış bir takımca listelenmiş* diskte aynı görünür, ve ikincisi tam da gc'nin geri kazanmak için var olduğu şeydir. Tutma listesi, gc'nin tahmin etmeden okuyabildiği tek sinyaldir.
+
 ## Neyler sahipsiz sayılır
 
 `atl gc` her iki katmanı da (`~/.claude` global ve `<proj>/.claude` proje) gezer, her varlık dosyasını o katmanın kurulum manifestlerine karşı sorgular ve **hiçbir manifestin sahiplenmediğini** işaretler. Her biri tahmini bir kaynakla etiketlenir — bir ipucu, asla kesinlik değil:
