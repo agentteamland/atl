@@ -134,7 +134,17 @@ func Scan(projectRoot string, now time.Time) ([]Orphan, error) {
 				pinned = pins.Pinned
 			}
 		}
-		orphans, err := scanLayer(sc.String(), layerDir, claudeDir, extraOwned, pinned)
+		// The keep list fails CLOSED: a keep file that exists but cannot be read
+		// stops the scan rather than being treated as empty, because "empty" would
+		// hand every unit the person asked gc to leave alone straight to --apply.
+		keep, err := LoadKeep(layerDir)
+		if err != nil {
+			return nil, err
+		}
+		kept := func(rel string) bool {
+			return keep.Has(rel) || (pinned != nil && pinned(rel))
+		}
+		orphans, err := scanLayer(sc.String(), layerDir, claudeDir, extraOwned, kept)
 		if err != nil {
 			return nil, err
 		}
@@ -191,7 +201,8 @@ func trackedUnder(dir string) map[string]bool {
 // scanLayer walks a layer's asset dirs and returns files no manifest at that
 // layer claims. extraOwned holds paths owned outside any manifest (core assets at
 // the global layer). pinned, when non-nil, reports project-pinned paths to treat
-// as owned. A missing asset dir (the layer has no installs) yields nothing.
+// as owned (project pins and the layer's keep list). A missing asset dir (the
+// layer has no installs) yields nothing.
 func scanLayer(scopeName, layerDir, claudeDir string, extraOwned map[string]bool, pinned func(string) bool) ([]Orphan, error) {
 	tracked := trackedUnder(claudeDir)
 	manifests, err := manifest.List(layerDir)
@@ -239,19 +250,22 @@ func scanLayer(scopeName, layerDir, claudeDir string, extraOwned map[string]bool
 				}
 				return walkErr
 			}
-			if d.IsDir() {
-				return nil
-			}
 			rel, rerr := filepath.Rel(claudeDir, path)
 			if rerr != nil {
 				return rerr
 			}
 			rel = filepath.ToSlash(rel)
+			if d.IsDir() {
+				if path != root && notOurs(rel, d.Name()) {
+					return filepath.SkipDir // another program's store — not ATL's to judge
+				}
+				return nil
+			}
 			if owned[rel] {
 				return nil // a manifest owns this file
 			}
 			if pinned != nil && pinned(rel) {
-				return nil // pinned project-only → treated as owned, never reclaimed
+				return nil // pinned project-only, or on the keep list → treated as owned, never reclaimed
 			}
 			info, ierr := d.Info()
 			if ierr != nil {
@@ -269,6 +283,27 @@ func scanLayer(scopeName, layerDir, claudeDir string, extraOwned map[string]bool
 		}
 	}
 	return out, nil
+}
+
+// appManaged lists subtrees of a .claude dir that another program owns. gc walks
+// .claude/<asset-dir> because install writes there, but install is not the only
+// writer: the Claude desktop app keeps its own synced-skills store at
+// skills/synced/<workspace>_<bucket>/ (with .bucket-* markers and a manifest.json
+// of its own). No ATL manifest can ever list those files, so every one of them
+// read as a wholly-unowned unit — measured on 2026-12-06 at 708 of the 1,132 items
+// `atl gc` offered to soft-delete on one machine. A file ATL did not write and has
+// no record of is not ATL's to call orphaned.
+var appManaged = map[string]bool{
+	"skills/synced": true,
+}
+
+// notOurs reports a directory gc must not descend into: a dot-directory (another
+// tool's state or trash — the desktop app keeps skills/.trash/, 353 files on the
+// same machine; no skill or agent unit is named with a leading dot) or a known
+// app-managed subtree. Dot-FILES are still walked, so a stray .DS_Store beside a
+// unit stays reclaimable.
+func notOurs(rel, name string) bool {
+	return strings.HasPrefix(name, ".") || appManaged[rel]
 }
 
 // scanHistory returns promote conflict-archive snapshots older than HistoryMaxAge.

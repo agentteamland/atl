@@ -25,7 +25,11 @@ var gcCmd = &cobra.Command{
 		"  atl gc --purge          hard-delete expired trash batches (the only real delete)\n\n" +
 		"A file that sits beside an installed unit but no manifest lists (a learning-loop\n" +
 		"gain a /drain grew, or a hand edit) is RETAINED by --apply unless you pass\n" +
-		"--include-gains — so the automatic gc pass can never sweep accumulated learning.",
+		"--include-gains — so the automatic gc pass can never sweep accumulated learning.\n\n" +
+		"To keep a hand-made unit gc cannot otherwise tell apart from a removed team's\n" +
+		"leftovers, list it in ~/.atl/gc-keep (global) or <project>/.atl/gc-keep: one\n" +
+		"path per line, relative to .claude (e.g. skills/my-skill, rules/my-rule.md).\n" +
+		"gc never descends into dot-directories or app-managed stores (skills/synced).",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		apply, _ := cmd.Flags().GetBool("apply")
 		undo, _ := cmd.Flags().GetBool("undo")
@@ -114,6 +118,7 @@ var gcCmd = &cobra.Command{
 					fmt.Printf("  [%-7s] %s  (%s)\n", o.Scope, o.Rel, o.Origin())
 				}
 				fmt.Println("\nRun `atl gc --apply` to soft-delete these to ~/.atl/gc-trash — reversible with `atl gc --undo`.")
+				fmt.Println("To keep a hand-made unit, list its path (e.g. skills/my-skill) in ~/.atl/gc-keep, or <project>/.atl/gc-keep.")
 			} else {
 				fmt.Println("gc: nothing to reclaim — no unowned orphans")
 			}

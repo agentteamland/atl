@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -369,5 +370,156 @@ func TestScanGuardStateAbsentIsNotAnError(t *testing.T) {
 	got, err := scanGuardState(time.Now())
 	if err != nil || len(got) != 0 {
 		t.Fatalf("got %v / %d orphan(s), want no error and nothing to reclaim", err, len(got))
+	}
+}
+
+// globalRels scans and returns the global-layer orphan rel paths.
+func globalRels(t *testing.T, proj string) map[string]bool {
+	t.Helper()
+	orphans, err := Scan(proj, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]bool{}
+	for _, o := range orphans {
+		if o.Scope == "global" {
+			out[o.Rel] = true
+		}
+	}
+	return out
+}
+
+// seedRealGlobalLayout mirrors the ~/.claude/skills and ~/.claude/rules layout
+// measured on a real machine on 2026-12-06, where `atl gc` offered 1,132 items and
+// 1,067 of them were not ATL's to sweep: the desktop app's synced-skills store
+// (per-workspace bucket dirs, .bucket-* markers, a manifest.json of its own), the
+// app's own trash, and two hand-made live units.
+func seedRealGlobalLayout(t *testing.T, home string) {
+	t.Helper()
+	claude := filepath.Join(home, ".claude")
+	for _, bucket := range []string{
+		"de719f01-0d50-449c-b1f0-e555f31adddb_ac97fae3-ec79-4f19-8f88-ba3c0635d0da",
+		"de719f01-0d50-449c-b1f0-e555f31adddb_124129e1-a6da-4a51-bc7c-40ad1dad95c7",
+	} {
+		writeFile(t, filepath.Join(claude, "skills/synced/.bucket-"+bucket), "")
+		b := filepath.Join(claude, "skills/synced", bucket)
+		writeFile(t, filepath.Join(b, "manifest.json"), "{}")
+		writeFile(t, filepath.Join(b, ".last-complete-round"), "")
+		writeFile(t, filepath.Join(b, "pdf/SKILL.md"), "app skill")
+		writeFile(t, filepath.Join(b, "canvas-design/canvas-fonts/Font-Regular.ttf"), "font")
+		writeFile(t, filepath.Join(b, "docx/scripts/office/schemas/ISO-IEC29500-4_2016/wml.xsd"), "xsd")
+	}
+	writeFile(t, filepath.Join(claude,
+		"skills/.trash/1796210233818-16665-b416a95c4653779c01c2f78f55a8b318-tXq5v7/f08fd8cf-f250-4cfa-ba20-1ac7e7d126b5_124129e1-a6da-4a51-bc7c-40ad1dad95c7/pdf/SKILL.md"),
+		"trashed by the app")
+	// Hand-made, live units no manifest has ever listed.
+	writeFile(t, filepath.Join(claude, "skills/site-health/SKILL.md"), "hand-made")
+	writeFile(t, filepath.Join(claude, "skills/site-health/references/checks.md"), "hand-made")
+	writeFile(t, filepath.Join(claude, "rules/phone-lock.md"), "standing rule")
+	// Genuinely reclaimable: a removed team's leftover unit, and Finder litter.
+	writeFile(t, filepath.Join(claude, "skills/retired-team-skill/SKILL.md"), "stale")
+	writeFile(t, filepath.Join(claude, "skills/.DS_Store"), "litter")
+}
+
+// TestScanSkipsAppManagedAndDotDirs: gc never descends into another program's
+// store under .claude — the desktop app's skills/synced/** and skills/.trash/** —
+// while a genuine orphan and a stray dot-FILE beside them stay reclaimable.
+func TestScanSkipsAppManagedAndDotDirs(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	proj := t.TempDir()
+	seedRealGlobalLayout(t, home)
+
+	got := globalRels(t, proj)
+	for rel := range got {
+		if strings.HasPrefix(rel, "skills/synced/") || strings.HasPrefix(rel, "skills/.trash/") {
+			t.Errorf("app-managed file reported as an orphan: %s", rel)
+		}
+	}
+	for _, want := range []string{"skills/retired-team-skill/SKILL.md", "skills/.DS_Store"} {
+		if !got[want] {
+			t.Errorf("%s must stay reclaimable — the exclusion is for other programs' stores only", want)
+		}
+	}
+	// Without a keep entry the hand-made units are still listed: nothing yet
+	// distinguishes them from a removed team's leftovers.
+	for _, want := range []string{"skills/site-health/SKILL.md", "rules/phone-lock.md"} {
+		if !got[want] {
+			t.Errorf("%s: expected listed until kept (got %v)", want, got)
+		}
+	}
+	if len(got) != 5 {
+		t.Errorf("expected exactly 5 global orphans (2 genuine + 3 hand-made files), got %d: %v", len(got), got)
+	}
+}
+
+// TestKeepListRetainsHandMadeUnits: a unit named in ~/.atl/gc-keep is treated as
+// owned — gone from the scan entirely, so neither the dry run, --apply nor the
+// session-start count can reach it — while unlisted orphans stay reclaimable.
+func TestKeepListRetainsHandMadeUnits(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	proj := t.TempDir()
+	seedRealGlobalLayout(t, home)
+	writeFile(t, filepath.Join(home, ".atl", KeepFileName),
+		"# hand-made units gc must leave alone\n\nskills/site-health/\nrules/phone-lock.md\n# skills/retired-team-skill\n")
+
+	got := globalRels(t, proj)
+	for rel := range got {
+		if strings.HasPrefix(rel, "skills/site-health/") || rel == "rules/phone-lock.md" {
+			t.Errorf("a kept unit was reported as reclaimable: %s", rel)
+		}
+	}
+	if !got["skills/retired-team-skill/SKILL.md"] {
+		t.Error("a commented-out keep line must not keep anything")
+	}
+	if len(got) != 2 {
+		t.Errorf("expected only the 2 genuine orphans, got %d: %v", len(got), got)
+	}
+}
+
+// TestKeepMatchesWholeSegments: a kept path covers itself and its subtree, never a
+// sibling that merely shares a name prefix.
+func TestKeepMatchesWholeSegments(t *testing.T) {
+	k := &Keep{paths: []string{"skills/site"}}
+	if !k.Has("skills/site") || !k.Has("skills/site/SKILL.md") {
+		t.Error("a kept path must keep itself and what is beneath it")
+	}
+	if k.Has("skills/site-health/SKILL.md") {
+		t.Error("skills/site must not keep skills/site-health")
+	}
+}
+
+// TestUnreadableKeepListFailsClosed: a keep file that exists but cannot be read
+// stops the scan. Treating it as empty would hand every kept unit to --apply.
+func TestUnreadableKeepListFailsClosed(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	proj := t.TempDir()
+	seedRealGlobalLayout(t, home)
+	// A directory where the file should be: Open succeeds, reading it fails.
+	if err := os.MkdirAll(filepath.Join(home, ".atl", KeepFileName), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Scan(proj, time.Now()); err == nil {
+		t.Fatal("Scan must fail when the keep list cannot be read, not treat it as empty")
+	}
+}
+
+// TestProjectKeepList: the project layer reads <project>/.atl/gc-keep the same way.
+func TestProjectKeepList(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	proj := t.TempDir()
+	writeFile(t, filepath.Join(proj, ".claude", "agents/mine/agent.md"), "hand-made")
+	writeFile(t, filepath.Join(proj, ".atl", KeepFileName), "agents/mine\n")
+	orphans, err := Scan(proj, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range orphans {
+		if o.Rel == "agents/mine/agent.md" {
+			t.Error("a project-kept unit was reported as reclaimable")
+		}
 	}
 }
